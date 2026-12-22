@@ -7,7 +7,7 @@ set -euo pipefail
 IFS=$'\n\t'
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CONF_DIR="$SCRIPT_DIR/scripts/SpeckitConfigure"
+CONF_DIR="$SCRIPT_DIR/../scripts/SpeckitConfigure"
 
 # shellcheck source=common.sh
 source "$CONF_DIR/src/common.sh"

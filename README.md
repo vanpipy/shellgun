@@ -17,10 +17,15 @@ sudo make install
 ```
 
 This installs:
-- `bin/*` binaries to `/usr/local/bin/`
-- `security-configure` and `speckit-configure` to `/usr/local/bin/`
+- `git-push-current-branch`, `linux-env-setup`, and `android-dev-setup` to `/usr/local/bin/`
+- Standalone `security-configure` and `speckit-configure` to `/usr/local/bin/`
 - Bash completion to `/usr/local/share/bash-completion/completions/`
 - Zsh completion to `/usr/local/share/zsh/site-functions/`
+
+`linux-env-setup` leaves the default editor and APT sources alone. `--reinstall neovim`
+replaces Neovim without deleting existing editor configuration. On Kali, `--kali-mirror`
+can add the Tsinghua mirror on a system without an existing Kali rolling source; to
+switch an existing source, edit that source explicitly instead.
 
 ## Makefile Targets
 

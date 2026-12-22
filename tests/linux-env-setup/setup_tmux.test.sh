@@ -41,6 +41,14 @@ _assert_symlink_to()     {
 }
 _assert_contains()       { grep -qF -- "$1" "$2" || _fail "expected '$1' in $2"; }
 
+# Exercise setup without depending on GitHub or modifying the real HOME.
+git() {
+  [[ "$*" == "clone --depth 1 https://github.com/gpakosz/.tmux.git $HOME/.tmux" ]] ||
+    _fail "unexpected git command: $*"
+  mkdir -p "$HOME/.tmux"
+  printf '# upstream fixture\n' > "$HOME/.tmux/.tmux.conf"
+}
+
 # ── Custom config contract (the 4 lines the user requested) ───────────
 readonly CUSTOM_LINES=(
   'set -g set-clipboard on'

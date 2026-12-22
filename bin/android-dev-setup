@@ -112,7 +112,7 @@ section() {
 # show_help - Display usage information and exit
 # -----------------------------------------------------------------------------
 show_help() {
-    grep "^#" "$0" | tail -n +2 | sed 's/^# //' | head -n 24
+    sed -n '1d; /^# ===/q; s/^# \{0,1\}//p' "$0"
     exit 0
 }
 
@@ -395,42 +395,22 @@ EOF
 # Required before installing packages
 # -----------------------------------------------------------------------------
 accept_licenses() {
-    info "Accepting Android SDK licenses..."
-
-    local license_dir="${SDK_ROOT}/licenses"
-    mkdir -p "${license_dir}"
-
     if [[ "${ACCEPT_LICENSES}" == true ]]; then
-        # Pre-accept common licenses non-interactively
         info "Accepting licenses in non-interactive mode..."
-        cat > "${license_dir}/android-sdk-license" << 'EOF'
-24333f8a63b6825ea9c5514f83c2829b004d1fee
-d56f5187479451eabf01fb78af6dfcb131a6481e
-84831b9409646a918e30573bab4c9c91346d8abd
-EOF
-
-        cat > "${license_dir}/android-sdk-arm-dbt-license" << 'EOF'
-859f317696f67ef3d7f30a50a5560e7834b43903
-EOF
-
-        cat > "${license_dir}/intel-android-extra-license" << 'EOF'
-d975f751698a77b662f1254ddbeed3901e976f5a
-1e4ddf3f8ca94a5e6e5e7e4c4d7b8a3f2e5d6c7b
-EOF
-
-        cat > "${license_dir}/google-gdk-license" << 'EOF'
-24333f8a63b6825ea9c5514f83c2829b004d1fee
-EOF
-
-        success "Licenses accepted (non-interactive mode)"
-    else
-        # Interactive acceptance via sdkmanager
-        info "Accepting licenses interactively..."
-        if yes | sdkmanager --licenses > /dev/null 2>&1; then
-            success "Licenses accepted"
+        local sdk_status=0
+        # `yes` may receive SIGPIPE after sdkmanager finishes normally.
+        if yes | sdkmanager --licenses; then
+            :
         else
-            warn "License acceptance may have issues. Run 'yes | sdkmanager --licenses' manually."
+            sdk_status=${PIPESTATUS[1]}
         fi
+        if (( sdk_status != 0 )); then
+            error "sdkmanager could not process licenses (exit $sdk_status)"
+            return "$sdk_status"
+        fi
+    else
+        info "Review Android SDK licenses interactively..."
+        sdkmanager --licenses || return $?
     fi
 }
 
@@ -438,17 +418,20 @@ EOF
 # is_package_installed - Check if an SDK package is already installed
 # Arguments:
 #   $1 - package name (e.g., "platforms;android-36")
+#   $2 - newline-separated installed package IDs
 # Returns:
 #   0 if installed, 1 otherwise
 # -----------------------------------------------------------------------------
 is_package_installed() {
-    local package="$1"
+    grep -Fxq -- "$1" <<< "$2"
+}
 
-    if sdkmanager --list_installed 2>/dev/null | grep -q "^  $package"; then
-        debug "Package already installed: $package"
-        return 0
-    fi
-    return 1
+list_installed_packages() {
+    sdkmanager --list_installed | awk -F '|' '
+        NF >= 4 && $2 ~ /^[[:space:]]*[0-9]/ {
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", $1)
+            print $1
+        }'
 }
 
 # -----------------------------------------------------------------------------
@@ -456,6 +439,7 @@ is_package_installed() {
 # Arguments:
 #   $1 - package specification (e.g., "platforms;android-36")
 #   $2 - description for logging (e.g., "Android Platform 36")
+#   $3 - installed package IDs before this install pass
 # Returns:
 #   0 on success, 1 on failure
 # -----------------------------------------------------------------------------
@@ -464,22 +448,18 @@ install_sdk_component() {
     local description="${2:-$package}"
 
     # Check if already installed
-    if is_package_installed "$package"; then
+    if is_package_installed "$package" "$3"; then
         success "Already installed: $description"
         return 0
     fi
 
     info "Installing: $description..."
 
-    if sdkmanager "$package" 2>&1 | tee /tmp/sdk_install.log; then
+    if sdkmanager "$package"; then
         success "Installed: $description"
-        rm -f /tmp/sdk_install.log
         return 0
     else
         warn "Failed to install: $description"
-        if [[ -f /tmp/sdk_install.log ]]; then
-            debug "$(cat /tmp/sdk_install.log | tail -5)"
-        fi
         return 1
     fi
 }
@@ -498,26 +478,30 @@ install_sdk_components() {
     mkdir -p "${SDK_ROOT}/emulator"
     mkdir -p "${SDK_ROOT}/tools/bin"
 
-    local failed=0
+    local failed=0 installed
+    if ! installed=$(list_installed_packages); then
+        error "Could not query installed Android SDK packages"
+        return 1
+    fi
 
     # Install platform
-    if ! install_sdk_component "platforms;${ANDROID_VERSION}" "Android Platform ${ANDROID_VERSION}"; then
-        ((failed++))
+    if ! install_sdk_component "platforms;${ANDROID_VERSION}" "Android Platform ${ANDROID_VERSION}" "$installed"; then
+        failed=$((failed + 1))
     fi
 
     # Install build-tools
-    if ! install_sdk_component "build-tools;${BUILD_TOOLS}" "Build Tools ${BUILD_TOOLS}"; then
-        ((failed++))
+    if ! install_sdk_component "build-tools;${BUILD_TOOLS}" "Build Tools ${BUILD_TOOLS}" "$installed"; then
+        failed=$((failed + 1))
     fi
 
     # Install platform-tools
-    if ! install_sdk_component "platform-tools" "Platform Tools (adb)"; then
-        ((failed++))
+    if ! install_sdk_component "platform-tools" "Platform Tools (adb)" "$installed"; then
+        failed=$((failed + 1))
     fi
 
     # Install NDK
-    if ! install_sdk_component "ndk;${NDK_VERSION}" "NDK ${NDK_VERSION}"; then
-        ((failed++))
+    if ! install_sdk_component "ndk;${NDK_VERSION}" "NDK ${NDK_VERSION}" "$installed"; then
+        failed=$((failed + 1))
     fi
 
     if [[ $failed -gt 0 ]]; then
@@ -682,7 +666,7 @@ verify_installation() {
         success "sdkmanager: available"
     else
         error "sdkmanager not found in PATH"
-        ((issues++))
+        issues=$((issues + 1))
     fi
 
     # Check adb
@@ -710,12 +694,17 @@ verify_installation() {
             "ndk;${NDK_VERSION}"
         )
 
+        local pkg installed
+        if ! installed=$(list_installed_packages); then
+            error "Could not query installed Android SDK packages for verification"
+            return 1
+        fi
         for pkg in "${packages[@]}"; do
-            if is_package_installed "$pkg"; then
+            if is_package_installed "$pkg" "$installed"; then
                 success "  ✓ $pkg"
             else
                 error "  ✗ $pkg (not installed)"
-                ((issues++))
+                issues=$((issues + 1))
             fi
         done
     fi
@@ -784,7 +773,7 @@ main() {
     export PATH="${ANDROID_HOME}/cmdline-tools/latest/bin:${ANDROID_HOME}/platform-tools:${PATH}"
     setup_sdkman || exit 1
     setup_java || exit 1
-    accept_licenses
+    accept_licenses || exit $?
     install_sdk_components || exit 1
     verify_installation
 
@@ -800,5 +789,6 @@ main() {
     echo ""
 }
 
-# Run main function with all provided arguments
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi

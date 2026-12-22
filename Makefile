@@ -14,6 +14,7 @@ SPEC_OUT_FILE := $(OUT_DIR)/speckit-configure
 
 BASH_COMP_DIR := $(COMPDIR)/bash-completion/completions
 ZSH_COMP_DIR := $(COMPDIR)/zsh/site-functions
+SOURCE_BINS := git-push-current-branch linux-env-setup android-dev-setup
 
 default: install
 
@@ -37,22 +38,22 @@ $(OUT_DIR):
 install: security-configure speckit-configure
 	@echo "Install bins to $(BINPREFIX)"
 	@mkdir -p $(BINPREFIX)
-	@ls ./bin | grep "^git" | xargs -I {} cp ./bin/{} $(BINPREFIX)/{}
+	@install -m 755 $(addprefix bin/,$(SOURCE_BINS)) $(BINPREFIX)/
 	@cp ./lib/security-configure $(BINPREFIX)/
 	@cp $(SPEC_OUT_FILE) $(BINPREFIX)/speckit-configure
 	@mkdir -p $(BASH_COMP_DIR) $(ZSH_COMP_DIR)
 	@cp ./lib/security-configure.bash $(BASH_COMP_DIR)/security-configure
-	@cp ./lib/_security-configure $(ZSH_COMP_DIR)/_
+	@cp ./lib/_security-configure $(ZSH_COMP_DIR)/_security-configure
 	@echo "Cleaning up build dir..."
 	@rm -rf ./lib
 
 uninstall:
 	@echo "Uninstall..."
-	@ls ./bin | grep "^git" | xargs -I {} rm "$(BINPREFIX)/{}"
-	@rm -f "$(BINPREFIX)/security-configure"
-	@rm -f "$(BINPREFIX)/speckit-configure"
-	@rm -f "$(BASH_COMP_DIR)/security-configure"
-	@rm -f "$(ZSH_COMP_DIR)/_security-configure"
+	@for name in $(SOURCE_BINS); do rm -f $(BINPREFIX)/$$name || exit; done
+	@rm -f $(BINPREFIX)/security-configure
+	@rm -f $(BINPREFIX)/speckit-configure
+	@rm -f $(BASH_COMP_DIR)/security-configure
+	@rm -f $(ZSH_COMP_DIR)/_security-configure
 	@echo
 	@echo "Completed."
 
@@ -73,3 +74,7 @@ test:
 	@bash tests/linux-env-setup/setup_tmux.test.sh
 	@bash tests/linux-env-setup/setup_neovim.test.sh
 	@bash tests/linux-env-setup/setup_volta.test.sh
+	@bash tests/linux-env-setup/kali_apt_mirror.test.sh
+	@bash tests/android-dev-setup/setup.test.sh
+	@bash tests/git-push-current-branch/cli.test.sh
+	@bash tests/packaging/install.test.sh

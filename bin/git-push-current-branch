@@ -6,47 +6,45 @@
 set -euo pipefail
 
 main() {
-    local branch options remote
-
-    branch=$(git branch --show-current 2>/dev/null) ||
-        branch=$(git branch | grep '^\*' | awk '{print $2}')
-
-    if [[ -z "$branch" ]]; then
-        echo "Error: No current branch found" >&2
-        exit 1
-    fi
-
-    # Check if any remotes exist
-    if ! git remote | grep -q .; then
-        echo "No any remote" >&2
-        echo "Please add a remote first, e.g.:" >&2
-        echo "  git remote add origin https://github.com/your/repo.git" >&2
-        exit 1
-    fi
+    local branch remote
+    local -a options=()
 
     # Default to origin, but let user override via -r/--remote
     remote="origin"
     while [[ $# -gt 0 ]]; do
         case "$1" in
             -r|--remote)
+                if [[ -z "${2:-}" || "$2" == -* ]]; then
+                    echo "Error: $1 requires a remote name" >&2
+                    return 2
+                fi
                 remote="$2"; shift 2 ;;
             -u|--set-upstream)
-                options+=("$1" "$2"); shift 2 ;;
+                shift ;; # Already enabled below.
+            --)
+                shift; break ;;
             -*)
                 options+=("$1"); shift ;;
             *)
-                shift ;;
+                break ;;
         esac
     done
 
-    if ! git remote | grep -q "^${remote}$"; then
-        echo "Error: remote '$remote' not found. Available remotes:" >&2
-        git remote | while read r; do echo "  - $r" >&2; done
-        exit 1
+    if (( $# )); then
+        echo "Error: unexpected argument '$1'; use --remote to select a remote" >&2
+        return 2
+    fi
+    if ! branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null); then
+        echo "Error: no current branch (detached HEAD or not a Git repository)" >&2
+        return 1
+    fi
+    if ! git remote get-url --push -- "$remote" >/dev/null 2>&1; then
+        echo "Error: remote '$remote' has no push URL" >&2
+        return 1
     fi
 
     echo "Pushing '$branch' to '$remote'"
-    git push "${options[@]}" -u "$remote" "$branch"
+    git push "${options[@]}" -u -- "$remote" "$branch"
 }
 
 main "$@"
