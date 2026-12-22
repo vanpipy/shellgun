@@ -33,6 +33,7 @@ readonly DEFAULT_NVIM_VERSION="0.12.1"
 readonly DEFAULT_PROXY="http://127.0.0.1:7890"
 readonly GVM_MIRROR="https://golang.google.cn/dl/"
 readonly PYTHON_VERSION="3.12"
+readonly NPM_MIRROR="https://registry.npmmirror.com"
 
 ##------------------------------------------------------------------------------
 ## Helpers
@@ -105,7 +106,7 @@ nvim_is_installed() {
 vim_config_is_installed() { [[ -d ~/.config/nvim ]] || [[ -f ~/.vimrc ]]; }
 
 volta_is_installed() { command_exists volta; }
-volta_tool_installed() { [[ -n "$(volta list "$1" 2>/dev/null)" ]]; }
+volta_tool_installed() { [[ -n "$(volta list --default "$1" 2>/dev/null)" ]]; }
 gvm_is_installed() { [[ -x "$HOME/.local/bin/gvm" ]]; }
 
 gvm_activate() {
@@ -133,9 +134,9 @@ uninstall_vim_config() {
 
 uninstall_neovim() {
   uninstall_vim_config
-  rm -f "$HOME/.local/bin/nvim" "$HOME/.local/bin/vi"
+  rm -f "$HOME/.local/bin/nvim" "$HOME/.local/bin/neo"
   if sudo -n true 2>/dev/null; then
-    sudo rm -rf /opt/nvim /usr/local/bin/nvim /usr/bin/vi
+    sudo rm -rf /opt/nvim /usr/local/bin/nvim /usr/local/bin/neo
     sudo update-alternatives --remove editor /usr/bin/vim.basic 2>/dev/null || true
   else
     rm -rf "$HOME/.local/nvim"
@@ -196,7 +197,9 @@ setup_git() {
   git config --global alias.ck checkout
   git config --global credential.helper store
 
-  [[ "$PROXY" != "-" ]] && git config --global http.proxy "$PROXY"
+  if [[ "$PROXY" != "-" ]]; then
+    git config --global http.proxy "$PROXY"
+  fi
 }
 
 setup_tmux() {
@@ -271,19 +274,56 @@ setup_git_extras() {
   append_zshrc 'source ~/Project/git-extras/etc/git-extras-completion.zsh' 'git-extras-completion'
 }
 
+configure_volta_mirrors() {
+  local hooks="$VOLTA_HOME/hooks.json"
+  if [[ -e "$hooks" || -L "$hooks" ]]; then
+    log_info "Keeping existing Volta hooks: $hooks"
+    return 0
+  fi
+
+  mkdir -p "$VOLTA_HOME"
+  cat > "$hooks" << EOF
+{
+  "node": {
+    "index": {"prefix": "$NPM_MIRROR/-/binary/node/"},
+    "latest": {"prefix": "$NPM_MIRROR/-/binary/node/"},
+    "distro": {"template": "$NPM_MIRROR/-/binary/node/v{{version}}/{{filename}}"}
+  },
+  "pnpm": {
+    "index": {"prefix": "$NPM_MIRROR/"},
+    "distro": {"prefix": "$NPM_MIRROR/pnpm/-/"}
+  }
+}
+EOF
+}
+
 setup_volta() {
-  [[ "$REINSTALL_TOOL" == "volta" ]] && volta_is_installed && uninstall_volta
-  volta_is_installed && log_info "Volta installed: $(volta --version)" && return 0
-
-  log_info "Installing Volta..."
-  download_and_execute "https://get.volta.sh" "Volta"
-
-  export VOLTA_HOME="$HOME/.volta"
+  export VOLTA_HOME="${VOLTA_HOME:-$HOME/.volta}"
   export PATH="$VOLTA_HOME/bin:$PATH"
+  [[ "$REINSTALL_TOOL" == "volta" ]] && volta_is_installed && uninstall_volta
 
-  for tool in node pnpm yarn bun; do
+  if volta_is_installed; then
+    log_info "Volta installed: $(volta --version)"
+  else
+    log_info "Installing Volta..."
+    download_and_execute "https://get.volta.sh" "Volta"
+  fi
+
+  configure_volta_mirrors
+  if ! volta_tool_installed node; then
+    volta install node || log_error "Failed to install Node with Volta; check $VOLTA_HOME/hooks.json and proxy settings"
+  fi
+
+  local registry
+  registry=$(npm config get registry) || log_error "Could not read the npm registry setting"
+  if [[ "$registry" == "https://registry.npmjs.org/" ]]; then
+    npm config set "registry=$NPM_MIRROR/" --location=user || log_error "Could not set the npm registry to $NPM_MIRROR/"
+  fi
+
+  local tool
+  for tool in pnpm yarn bun; do
     volta_tool_installed "$tool" && log_info "$tool already installed" && continue
-    [[ "$tool" == "node" ]] && volta install node || volta install "$tool" 2>/dev/null || log_warn "Failed to install $tool"
+    volta install "$tool" || log_warn "Failed to install $tool"
   done
 }
 
@@ -334,10 +374,12 @@ setup_gvm() {
 }
 
 setup_neovim() {
+  local nvim_target
   [[ "$REINSTALL_TOOL" == "neovim" ]] && nvim_is_installed &>/dev/null && uninstall_neovim
 
   if nvim_is_installed &>/dev/null; then
     log_info "Neovim installed: $(nvim_is_installed)"
+    nvim_target=$(readlink -f "$(command -v nvim)" 2>/dev/null) || nvim_target=""
     if vim_config_is_installed; then
       log_info "Skipping neovim installation (use --reinstall to force)"
     fi
@@ -357,8 +399,8 @@ setup_neovim() {
       sudo rm -rf /opt/nvim
       tar -xzf nvim-linux-x86_64.tar.gz
       sudo mv nvim-linux-x86_64 /opt/nvim
-      sudo ln -sf /opt/nvim/bin/nvim /usr/local/bin/nvim
-      sudo ln -sf /opt/nvim/bin/nvim /usr/bin/vi
+      nvim_target=/opt/nvim/bin/nvim
+      sudo ln -sf "$nvim_target" /usr/local/bin/nvim
       # Set nvim as default editor via update-alternatives
       sudo update-alternatives --install /usr/bin/editor editor /opt/nvim/bin/nvim 100 2>/dev/null || true
       sudo update-alternatives --set editor /opt/nvim/bin/nvim 2>/dev/null || true
@@ -368,12 +410,25 @@ setup_neovim() {
       tar -xzf nvim-linux-x86_64.tar.gz
       mv nvim-linux-x86_64 "$HOME/.local/nvim"
       mkdir -p "$HOME/.local/bin"
-      ln -sf "$HOME/.local/nvim/bin/nvim" "$HOME/.local/bin/nvim"
-      ln -sf "$HOME/.local/nvim/bin/nvim" "$HOME/.local/bin/vi"
+      nvim_target="$HOME/.local/nvim/bin/nvim"
+      ln -sf "$nvim_target" "$HOME/.local/bin/nvim"
       export PATH="$HOME/.local/bin:$PATH"
     fi
     cd - > /dev/null
   fi
+
+  # Also add neo on reruns for Neovim installations managed by this script.
+  case "$nvim_target" in
+    /opt/nvim/bin/nvim)
+      if sudo -n true 2>/dev/null; then
+        sudo ln -sfnT "$nvim_target" /usr/local/bin/neo
+      fi
+      ;;
+    "$HOME/.local/nvim/bin/nvim")
+      mkdir -p "$HOME/.local/bin"
+      ln -sfnT "$nvim_target" "$HOME/.local/bin/neo"
+      ;;
+  esac
 
   if vim_config_is_installed; then
     log_info "Vim config installed (use --reinstall neovim to force)"
@@ -407,6 +462,10 @@ Options:
   --reinstall TOOL          Reinstall tool (volta, gvm, neovim)
   --proxy PROXY             Proxy (default: ${DEFAULT_PROXY}, use "-" to disable)
   -h, --help               Show this help
+
+Shellgun installs Neovim as nvim and neo without changing vi.
+Node and pnpm downloads use npmmirror via Volta when no hooks file exists.
+The default npm registry is switched to npmmirror; custom registries are kept.
 
 Proxy Protocols:
   http://, https://, socks://, socks4://, socks5://

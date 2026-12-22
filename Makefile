@@ -71,3 +71,5 @@ clean-security-configure:
 .PHONY: test
 test:
 	@bash tests/linux-env-setup/setup_tmux.test.sh
+	@bash tests/linux-env-setup/setup_neovim.test.sh
+	@bash tests/linux-env-setup/setup_volta.test.sh
